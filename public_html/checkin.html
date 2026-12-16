@@ -442,6 +442,32 @@
       return out;
     }
 
+    const RENDER_OCR_URL = "https://pkai-mirage-ocr.onrender.com";
+
+    // Wake up Render OCR service in background when page opens
+    window.addEventListener("load", () => {
+      fetch(RENDER_OCR_URL + "/health").catch(() => {});
+    });
+
+    async function extractWithRender(file) {
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 12000);
+        const resp = await fetch(RENDER_OCR_URL + "/extract-id", {
+          method: "POST",
+          body: fd,
+          signal: ctrl.signal
+        });
+        clearTimeout(tid);
+        if (!resp.ok) return null;
+        return await resp.json();
+      } catch (_) {
+        return null;
+      }
+    }
+
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
@@ -602,6 +628,28 @@
         if (decoded) {
           await onQrDecoded(decoded);
           return;
+        }
+        // Try Render Mirage+RapidOCR+ZXing service first
+        const rData = await extractWithRender(file);
+        if (rData) {
+          if (rData.qr_text) {
+            await onQrDecoded(rData.qr_text);
+            return;
+          }
+          const filled = [];
+          if (rData.id_number && !document.getElementById("id-number").value) {
+            document.getElementById("id-number").value = rData.id_number;
+            filled.push("12-digit ID");
+          }
+          if (rData.name && !document.getElementById("guest-name").value) {
+            document.getElementById("guest-name").value = rData.name;
+            filled.push("Name");
+          }
+          if (filled.length) {
+            const ms = ((performance.now() - t0) / 1000).toFixed(1);
+            setQrStatus(`Extracted ${filled.join(", ")} in ${ms}s (${rData.source}).`);
+            return;
+          }
         }
         const ocrFilled = await extractTextWithOcr(file);
         const ms = Math.round(performance.now() - t0);
