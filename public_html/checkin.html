@@ -375,12 +375,14 @@
         return;
       }
       const t0 = performance.now();
-      const decoded = await decodeQrFast(file);
+      const decoded = await decodeQrFast(out);
       if (decoded) {
         await onQrDecoded(decoded);
         return;
       }
-      const ocrFilled = await extractTextWithOcr(file);
+      const rData = await extractWithRender(out);
+      if (await applyRenderResult(rData, t0)) return;
+      const ocrFilled = await extractTextWithOcr(out);
       const ms = ((performance.now() - t0) / 1000).toFixed(1);
       setQrStatus(ocrFilled.length ? `Extracted ${ocrFilled.join(", ")} in ${ms}s.` : `Captured ${side} photo (${ms}s).`);
     }
@@ -451,10 +453,21 @@
 
     async function extractWithRender(file) {
       try {
+        // Compress/resize to ~1000px JPEG first so Render RapidOCR/ZXing responds in ~1-2s
+        let uploadBlob = file;
+        if (typeof imageCompression === "function" && file.size > 200 * 1024) {
+          uploadBlob = await imageCompression(file, {
+            maxSizeMB: 0.2,
+            maxWidthOrHeight: 1000,
+            initialQuality: 0.8,
+            fileType: "image/jpeg",
+            useWebWorker: true
+          });
+        }
         const fd = new FormData();
-        fd.append("file", file);
+        fd.append("file", uploadBlob, "id.jpg");
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 12000);
+        const tid = setTimeout(() => ctrl.abort(), 15000);
         const resp = await fetch(RENDER_OCR_URL + "/extract-id", {
           method: "POST",
           body: fd,
@@ -466,6 +479,29 @@
       } catch (_) {
         return null;
       }
+    }
+
+    async function applyRenderResult(rData, t0) {
+      if (!rData) return false;
+      if (rData.qr_text) {
+        await onQrDecoded(rData.qr_text);
+        return true;
+      }
+      const filled = [];
+      if (rData.id_number && !document.getElementById("id-number").value) {
+        document.getElementById("id-number").value = rData.id_number;
+        filled.push("12-digit ID");
+      }
+      if (rData.name && !document.getElementById("guest-name").value) {
+        document.getElementById("guest-name").value = rData.name;
+        filled.push("Name");
+      }
+      if (filled.length) {
+        const ms = ((performance.now() - t0) / 1000).toFixed(1);
+        setQrStatus(`Extracted ${filled.join(", ")} in ${ms}s (${rData.source}).`);
+        return true;
+      }
+      return false;
     }
 
     if ("serviceWorker" in navigator) {
@@ -629,28 +665,8 @@
           await onQrDecoded(decoded);
           return;
         }
-        // Try Render Mirage+RapidOCR+ZXing service first
         const rData = await extractWithRender(file);
-        if (rData) {
-          if (rData.qr_text) {
-            await onQrDecoded(rData.qr_text);
-            return;
-          }
-          const filled = [];
-          if (rData.id_number && !document.getElementById("id-number").value) {
-            document.getElementById("id-number").value = rData.id_number;
-            filled.push("12-digit ID");
-          }
-          if (rData.name && !document.getElementById("guest-name").value) {
-            document.getElementById("guest-name").value = rData.name;
-            filled.push("Name");
-          }
-          if (filled.length) {
-            const ms = ((performance.now() - t0) / 1000).toFixed(1);
-            setQrStatus(`Extracted ${filled.join(", ")} in ${ms}s (${rData.source}).`);
-            return;
-          }
-        }
+        if (await applyRenderResult(rData, t0)) return;
         const ocrFilled = await extractTextWithOcr(file);
         const ms = Math.round(performance.now() - t0);
         if (ocrFilled.length) {
@@ -671,15 +687,18 @@
       const file = input.files[0];
       if (!file) return;
 
-      // Run fast QR + OCR extraction in parallel with compression
+      // Run fast QR + Render OCR extraction in parallel with compression
+      const t0 = performance.now();
       (async () => {
         const decoded = await decodeQrFast(file);
         if (decoded) {
           await onQrDecoded(decoded);
-        } else {
-          const ocrFilled = await extractTextWithOcr(file);
-          if (ocrFilled.length) setQrStatus(`Auto-filled ${ocrFilled.join(", ")} from ${side} photo.`);
+          return;
         }
+        const rData = await extractWithRender(file);
+        if (await applyRenderResult(rData, t0)) return;
+        const ocrFilled = await extractTextWithOcr(file);
+        if (ocrFilled.length) setQrStatus(`Auto-filled ${ocrFilled.join(", ")} from ${side} photo.`);
       })().catch(() => {});
 
       info.textContent = "Compressing...";
