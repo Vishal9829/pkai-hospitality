@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rate Your Experience</title>
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">Guest Feedback</div>
+      <span class="badge">Quick 10s Review</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="card" id="rating-card" style="text-align:center;">
+      <h2>How was your experience?</h2>
+      <p class="muted">Tap a star rating below</p>
+      <div class="stars" id="stars">
+        <button class="star-btn" onclick="selectRating(1)">★</button>
+        <button class="star-btn" onclick="selectRating(2)">★</button>
+        <button class="star-btn" onclick="selectRating(3)">★</button>
+        <button class="star-btn" onclick="selectRating(4)">★</button>
+        <button class="star-btn" onclick="selectRating(5)">★</button>
+      </div>
+      <p class="muted" id="status-msg"></p>
+    </div>
+
+    <div class="card" id="private-form" style="display:none;">
+      <h3>We're sorry it wasn't 5 stars</h3>
+      <p class="muted">Tell our manager directly so we can make it right immediately.</p>
+      <label for="fb-comment">What went wrong?</label>
+      <textarea id="fb-comment" rows="4" placeholder="Share details..."></textarea>
+      <label for="fb-contact">Phone or Room Number (optional)</label>
+      <input type="text" id="fb-contact" placeholder="Room 204 / +91..." />
+      <button style="margin-top:12px;width:100%;" onclick="submitPrivateFeedback()">Send to Manager</button>
+    </div>
+
+    <div class="card" id="thanks-card" style="display:none;text-align:center;">
+      <h2>Thank You!</h2>
+      <p class="muted">Our duty manager has been notified and will follow up shortly.</p>
+    </div>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const tenantSlug = getQueryParam("tenant", "royal-palace");
+    let chosenRating = 0;
+
+    async function selectRating(rating) {
+      chosenRating = rating;
+      const btns = document.querySelectorAll(".star-btn");
+      btns.forEach((b, idx) => b.classList.toggle("active", idx < rating));
+
+      if (rating >= 4) {
+        document.getElementById("status-msg").textContent = "Redirecting you to Google Reviews...";
+        try {
+          const res = await apiFetch("/api/reviews", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tenant_slug: tenantSlug, rating })
+          });
+          window.location.href = res.google_review_url;
+        } catch (err) {
+          document.getElementById("status-msg").textContent = err.message;
+        }
+      } else {
+        document.getElementById("rating-card").style.display = "none";
+        document.getElementById("private-form").style.display = "block";
+      }
+    }
+
+    async function submitPrivateFeedback() {
+      try {
+        await apiFetch("/api/reviews", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenant_slug: tenantSlug,
+            rating: chosenRating,
+            comment: document.getElementById("fb-comment").value.trim(),
+            guest_contact: document.getElementById("fb-contact").value.trim()
+          })
+        });
+        document.getElementById("private-form").style.display = "none";
+        document.getElementById("thanks-card").style.display = "block";
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+  </script>
+</body>
+</html>

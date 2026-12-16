@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Partner Portal — 20% Recurring</title>
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">Agent Partner Portal</div>
+      <span class="badge">20% Recurring Commission</span>
+    </div>
+  </header>
+
+  <main class="container wide">
+    <div class="card">
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input type="text" id="ref-code" placeholder="Enter Partner Code (e.g. AGENT20)" />
+        <button onclick="loadPartner()">Load Portal</button>
+      </div>
+    </div>
+
+    <div id="portal-body" style="display:none;">
+      <div class="grid-3">
+        <div class="card">
+          <p class="muted">Active Properties</p>
+          <h2 id="stat-props">0</h2>
+        </div>
+        <div class="card">
+          <p class="muted">Total Paid Commissions</p>
+          <h2 id="stat-earned">₹0.00</h2>
+        </div>
+        <div class="card">
+          <p class="muted">Pending Recurring / Payout</p>
+          <h2 id="stat-pending">₹0.00</h2>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Referred Properties</h3>
+        <table>
+          <thead><tr><th>Property</th><th>Plan Amount</th><th>Next Renewal</th><th>Status</th></tr></thead>
+          <tbody id="props-tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h3>Commission Ledger (Upfront &amp; 20% Renewals)</h3>
+        <table>
+          <thead><tr><th>Property</th><th>Type</th><th>Amount</th><th>Due Date</th><th>Status</th></tr></thead>
+          <tbody id="comm-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const initialCode = getQueryParam("code", "AGENT20");
+    document.getElementById("ref-code").value = initialCode;
+
+    async function loadPartner() {
+      const code = document.getElementById("ref-code").value.trim();
+      if (!code) return;
+      try {
+        const data = await apiFetch(`/api/partner/${encodeURIComponent(code)}`);
+        document.getElementById("portal-body").style.display = "block";
+        document.getElementById("stat-props").textContent = data.summary.active_properties;
+        document.getElementById("stat-earned").textContent = `₹${data.summary.total_earned.toFixed(2)}`;
+        document.getElementById("stat-pending").textContent = `₹${data.summary.pending_payout.toFixed(2)}`;
+
+        document.getElementById("props-tbody").innerHTML = data.properties.map(p => `
+          <tr>
+            <td><strong>${p.name}</strong></td>
+            <td>₹${p.plan_amount.toFixed(2)}</td>
+            <td>${p.renewal_date || "—"}</td>
+            <td><span class="badge">${p.status}</span></td>
+          </tr>
+        `).join("");
+
+        document.getElementById("comm-tbody").innerHTML = data.commissions.map(c => `
+          <tr>
+            <td>${c.tenant_name}</td>
+            <td>${c.commission_type}</td>
+            <td><strong>₹${c.amount.toFixed(2)}</strong></td>
+            <td>${c.due_date}</td>
+            <td><span class="badge ${c.status === 'pending' ? 'warn' : ''}">${c.status}</span></td>
+          </tr>
+        `).join("");
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    loadPartner();
+  </script>
+</body>
+</html>

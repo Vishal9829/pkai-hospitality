@@ -1,0 +1,7 @@
+RewriteEngine On
+
+# Route /t/{tag_slug} to Python API dynamic NFC redirector
+RewriteRule ^t/([A-Za-z0-9_-]+)/?$ /api/t/$1 [L,QSA]
+
+# Clean route for /partner
+RewriteRule ^partner/?$ /partner.html [L,QSA]

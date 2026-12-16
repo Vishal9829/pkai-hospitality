@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Order Food &amp; Room Service</title>
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="hotel-name">Loading menu...</div>
+      <span class="badge" id="loc-badge">Table</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="menu-list"></div>
+
+    <div class="card" id="checkout-card" style="display:none;">
+      <h3>Order Details</h3>
+      <label for="guest-phone">WhatsApp / Phone (optional, for order &amp; thank-you updates)</label>
+      <input type="tel" id="guest-phone" placeholder="+91 98765 43210" />
+      <p class="muted" style="margin-top:8px;">Payment Mode: <strong>Pay at Counter / Add to Room Bill</strong></p>
+    </div>
+
+    <div class="card" id="order-success" style="display:none;">
+      <h2>Order Sent to Kitchen!</h2>
+      <p class="muted" id="order-success-msg"></p>
+      <button onclick="location.reload()">Place Another Order</button>
+    </div>
+  </main>
+
+  <div class="sticky-bar" id="cart-bar" style="display:none;">
+    <div>
+      <strong id="cart-count">0 items</strong>
+      <div class="muted" style="margin:0;" id="cart-total">₹0.00</div>
+    </div>
+    <button id="submit-order-btn" onclick="submitOrder()">Place Order</button>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const tenantSlug = getQueryParam("tenant", "royal-palace");
+    const locLabel = getQueryParam("loc", "Table 01");
+    document.getElementById("loc-badge").textContent = locLabel;
+
+    let menuItems = [];
+    const cart = {};
+
+    async function loadMenu() {
+      try {
+        const data = await apiFetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/menu`);
+        document.getElementById("hotel-name").textContent = data.tenant.name;
+        menuItems = data.items;
+        renderMenu();
+      } catch (err) {
+        document.getElementById("menu-list").innerHTML = `<div class="card"><p class="muted">${err.message}</p></div>`;
+      }
+    }
+
+    function renderMenu() {
+      const byCat = {};
+      for (const item of menuItems) {
+        (byCat[item.category] = byCat[item.category] || []).push(item);
+      }
+      const container = document.getElementById("menu-list");
+      container.innerHTML = "";
+      for (const [cat, items] of Object.entries(byCat)) {
+        const sec = document.createElement("div");
+        sec.innerHTML = `<h3 style="margin:14px 0 8px;">${cat}</h3>`;
+        for (const item of items) {
+          const qty = cart[item.id] || 0;
+          const card = document.createElement("div");
+          card.className = "card";
+          card.style.display = "flex";
+          card.style.justifyContent = "space-between";
+          card.style.alignItems = "center";
+          card.style.gap = "12px";
+          card.innerHTML = `
+            <div>
+              <strong>${item.name}</strong>
+              <div class="muted" style="margin:2px 0;">${item.description || ""}</div>
+              <strong>₹${item.price.toFixed(2)}</strong>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              ${qty > 0 ? `<button class="secondary sm" onclick="updateQty(${item.id}, -1)">-</button><span>${qty}</span>` : ""}
+              <button class="sm" onclick="updateQty(${item.id}, 1)">${qty > 0 ? "+" : "Add"}</button>
+            </div>
+          `;
+          sec.appendChild(card);
+        }
+        container.appendChild(sec);
+      }
+    }
+
+    function updateQty(id, delta) {
+      const next = (cart[id] || 0) + delta;
+      if (next <= 0) delete cart[id];
+      else cart[id] = next;
+      renderMenu();
+      updateCartBar();
+    }
+
+    function updateCartBar() {
+      let count = 0;
+      let total = 0;
+      for (const [id, qty] of Object.entries(cart)) {
+        const item = menuItems.find(m => m.id === Number(id));
+        if (item) {
+          count += qty;
+          total += item.price * qty;
+        }
+      }
+      document.getElementById("cart-bar").style.display = count > 0 ? "flex" : "none";
+      document.getElementById("checkout-card").style.display = count > 0 ? "block" : "none";
+      document.getElementById("cart-count").textContent = `${count} item${count === 1 ? "" : "s"}`;
+      document.getElementById("cart-total").textContent = `₹${total.toFixed(2)}`;
+    }
+
+    async function submitOrder() {
+      const btn = document.getElementById("submit-order-btn");
+      btn.disabled = true;
+      btn.textContent = "Sending...";
+      try {
+        const items = Object.entries(cart).map(([id, qty]) => ({ id: Number(id), qty }));
+        const res = await apiFetch("/api/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenant_slug: tenantSlug,
+            location_label: locLabel,
+            guest_phone: document.getElementById("guest-phone").value.trim(),
+            payment_mode: "Pay at Counter / Room Bill",
+            items
+          })
+        });
+        document.getElementById("menu-list").style.display = "none";
+        document.getElementById("checkout-card").style.display = "none";
+        document.getElementById("cart-bar").style.display = "none";
+        document.getElementById("order-success").style.display = "block";
+        document.getElementById("order-success-msg").textContent = `Order #${res.order_id} (₹${res.total_amount.toFixed(2)}) received for ${locLabel}.`;
+      } catch (err) {
+        alert(err.message);
+        btn.disabled = false;
+        btn.textContent = "Place Order";
+      }
+    }
+
+    loadMenu();
+  </script>
+</body>
+</html>

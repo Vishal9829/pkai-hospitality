@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hotel Reception &amp; Kitchen Dashboard</title>
+  <link rel="stylesheet" href="/css/app.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" id="hotel-title">Staff Dashboard</div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span class="badge warn" id="rt-status">Realtime: Connecting</span>
+        <button class="secondary sm" onclick="playChime()">Test Chime</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container wide">
+    <div class="card" id="auth-card">
+      <h3>Staff Authentication</h3>
+      <div style="display:flex;gap:8px;">
+        <input type="password" id="staff-token" placeholder="Enter Staff API Token" />
+        <button onclick="saveTokenAndLoad()">Unlock</button>
+      </div>
+    </div>
+
+    <div id="dash-content" style="display:none;">
+      <div class="grid-2">
+        <div class="card">
+          <h3>Pending Orders</h3>
+          <div id="orders-list"><p class="muted">No orders yet.</p></div>
+        </div>
+        <div class="card">
+          <h3>Guest Check-Ins &amp; Police Register</h3>
+          <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <button class="sm" onclick="exportRegister('csv')">Export CSV</button>
+            <button class="sm secondary" onclick="exportRegister('pdf')">Export PDF</button>
+          </div>
+          <div id="checkins-list"><p class="muted">No check-ins yet.</p></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Dynamic NFC Tags</h3>
+          <div id="tags-list"></div>
+        </div>
+        <div class="card">
+          <h3>1–3 Star Manager Alerts</h3>
+          <div id="reviews-list"><p class="muted">No private alerts.</p></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="modal-backdrop" id="id-modal">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 id="modal-guest-name">Guest ID</h3>
+        <button class="secondary sm" onclick="closeModal()">Close</button>
+      </div>
+      <p class="muted">12-Digit ID: <strong id="modal-id-num"></strong> (15-min signed R2 URLs)</p>
+      <div class="grid-2">
+        <div><strong>Front</strong><img id="modal-front" class="id-preview" alt="ID Front" /></div>
+        <div><strong>Back</strong><img id="modal-back" class="id-preview" alt="ID Back" /></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/common.js"></script>
+  <script>
+    const tenantSlug = getQueryParam("tenant", "royal-palace");
+    let staffToken = sessionStorage.getItem("hosp_staff_token") || "";
+    let tenantId = null;
+    let rtSubscribed = false;
+
+    function playChime() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(880, ctx.currentTime);
+        osc.frequency.setValueAtTime(1174.66, ctx.currentTime + 0.12);
+        gain.gain.setValueAtTime(0.18, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.45);
+      } catch (_) {}
+    }
+
+    function saveTokenAndLoad() {
+      staffToken = document.getElementById("staff-token").value.trim();
+      sessionStorage.setItem("hosp_staff_token", staffToken);
+      loadState();
+    }
+
+    async function loadState() {
+      if (!staffToken) return;
+      try {
+        const data = await apiFetch(`/api/dashboard/${encodeURIComponent(tenantSlug)}/state`, {
+          headers: { "X-Staff-Token": staffToken }
+        });
+        document.getElementById("auth-card").style.display = "none";
+        document.getElementById("dash-content").style.display = "block";
+        document.getElementById("hotel-title").textContent = `${data.tenant.name} — Dashboard`;
+        tenantId = data.tenant.id;
+        renderOrders(data.orders);
+        renderCheckins(data.checkins);
+        renderTags(data.nfc_tags);
+        renderReviews(data.reviews);
+        initRealtime();
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    function renderOrders(orders) {
+      const el = document.getElementById("orders-list");
+      const pending = orders.filter(o => o.status === "pending");
+      if (!pending.length) {
+        el.innerHTML = '<p class="muted">No pending orders.</p>';
+        return;
+      }
+      el.innerHTML = pending.map(o => `
+        <div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div>
+            <strong>#${o.id} • ${o.location_label}</strong> (₹${o.total_amount.toFixed(2)})
+            <div class="muted" style="margin:2px 0;">${o.items_json.map(i => `${i.qty}x ${i.name}`).join(", ")}</div>
+          </div>
+          <button class="sm" onclick="completeEvent('order', ${o.id})">Complete</button>
+        </div>
+      `).join("");
+    }
+
+    function renderCheckins(checkins) {
+      const el = document.getElementById("checkins-list");
+      if (!checkins.length) {
+        el.innerHTML = '<p class="muted">No check-ins yet.</p>';
+        return;
+      }
+      el.innerHTML = checkins.slice(0, 15).map(c => `
+        <div style="border-bottom:1px solid var(--border);padding:8px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div>
+            <strong>${c.guest_name}</strong> <span class="badge ${c.status === 'pending' ? 'warn' : ''}">${c.status}</span>
+            <div class="muted" style="margin:2px 0;">${c.room_or_tag || "Reception"} • ${c.guest_phone}</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="secondary sm" onclick="viewId(${c.id})">View ID</button>
+            ${c.status === "pending" ? `<button class="sm" onclick="completeEvent('checkin', ${c.id})">Verify</button>` : ""}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderTags(tags) {
+      document.getElementById("tags-list").innerHTML = `
+        <table>
+          <thead><tr><th>Tag</th><th>Location</th><th>Mode</th></tr></thead>
+          <tbody>
+            ${tags.map(t => `
+              <tr>
+                <td><code>/t/${t.tag_slug}</code></td>
+                <td>${t.location_label}</td>
+                <td>
+                  <select onchange="switchTagMode(${t.id}, this.value)">
+                    <option value="menu" ${t.mode === "menu" ? "selected" : ""}>menu</option>
+                    <option value="checkin" ${t.mode === "checkin" ? "selected" : ""}>checkin</option>
+                    <option value="review" ${t.mode === "review" ? "selected" : ""}>review</option>
+                  </select>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    function renderReviews(reviews) {
+      const el = document.getElementById("reviews-list");
+      if (!reviews.length) {
+        el.innerHTML = '<p class="muted">No 1–3 star alerts.</p>';
+        return;
+      }
+      el.innerHTML = reviews.map(r => `
+        <div style="border-bottom:1px solid var(--border);padding:8px 0;">
+          <span class="badge danger">${r.rating} ★</span> <strong>${r.guest_contact || "Guest"}</strong>
+          <div class="muted" style="margin:2px 0;">${r.comment || "(No comment)"}</div>
+        </div>
+      `).join("");
+    }
+
+    async function completeEvent(type, id) {
+      await apiFetch(`/api/events/${type}/${id}/complete`, {
+        method: "POST",
+        headers: { "X-Staff-Token": staffToken }
+      });
+      loadState();
+    }
+
+    async function switchTagMode(tagId, mode) {
+      await apiFetch(`/api/dashboard/${encodeURIComponent(tenantSlug)}/nfc-tags/${tagId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Staff-Token": staffToken },
+        body: JSON.stringify({ mode })
+      });
+    }
+
+    async function viewId(checkinId) {
+      const data = await apiFetch(`/api/checkin/${checkinId}/id-urls`, {
+        headers: { "X-Staff-Token": staffToken }
+      });
+      document.getElementById("modal-guest-name").textContent = data.guest_name;
+      document.getElementById("modal-id-num").textContent = data.id_number;
+      document.getElementById("modal-front").src = data.front_get_url;
+      document.getElementById("modal-back").src = data.back_get_url;
+      document.getElementById("id-modal").classList.add("open");
+    }
+
+    function closeModal() {
+      document.getElementById("id-modal").classList.remove("open");
+    }
+
+    function exportRegister(format) {
+      window.open(`/api/dashboard/${encodeURIComponent(tenantSlug)}/export?format=${format}&token=${encodeURIComponent(staffToken)}`, "_blank");
+    }
+
+    async function initRealtime() {
+      if (rtSubscribed || !tenantId) return;
+      try {
+        const cfg = await apiFetch("/api/public-config");
+        if (!cfg.supabase_url || !cfg.supabase_anon_key) {
+          document.getElementById("rt-status").textContent = "Realtime: Not Configured";
+          return;
+        }
+        const sb = window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key);
+        sb.channel(`tenant-${tenantId}`)
+          .on("postgres_changes", { event: "INSERT", schema: "public", table: "live_events", filter: `tenant_id=eq.${tenantId}` }, () => {
+            playChime();
+            loadState();
+          })
+          .subscribe((status) => {
+            const badge = document.getElementById("rt-status");
+            badge.textContent = `Realtime: ${status}`;
+            if (status === "SUBSCRIBED") badge.className = "badge";
+          });
+        rtSubscribed = true;
+      } catch (_) {}
+    }
+
+    if (staffToken) {
+      document.getElementById("staff-token").value = staffToken;
+      loadState();
+    }
+  </script>
+</body>
+</html>
