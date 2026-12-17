@@ -1,4 +1,4 @@
-const CACHE_NAME = "pkai-hosp-v2";
+const CACHE_NAME = "pkai-hosp-v8";
 const PRECACHE_URLS = [
   "/checkin.html",
   "/css/app.css",

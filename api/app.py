@@ -203,6 +203,96 @@ def submit_review():
     return jsonify({"action": "feedback_saved", "feedback_id": fb_id}), 201
 
 
+DEFAULT_FLOORS = [
+    {"floor": "1st Floor", "rooms": ["101", "102"]},
+    {"floor": "2nd Floor", "rooms": ["201", "202", "203", "204", "205"]},
+]
+
+
+def _ensure_extra_columns():
+    for ddl in (
+        "ALTER TABLE tenants ADD COLUMN room_floors_json JSON NULL",
+        "ALTER TABLE guest_logs ADD COLUMN guest_address TEXT",
+        "ALTER TABLE guest_logs ADD COLUMN payment_status ENUM('pending','collected') NOT NULL DEFAULT 'pending'",
+    ):
+        try:
+            execute(ddl)
+        except Exception:
+            pass
+
+
+def _get_tenant_floors(tenant):
+    raw = tenant.get("room_floors_json")
+    if raw:
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(parsed, list) and parsed:
+                return parsed
+        except Exception:
+            pass
+    return DEFAULT_FLOORS
+
+
+@app.route("/tenants/<slug>/rooms", methods=["GET"])
+@app.route("/api/tenants/<slug>/rooms", methods=["GET"])
+def get_tenant_rooms(slug: str):
+    _ensure_extra_columns()
+    tenant = _tenant_by_slug(slug)
+    if not tenant:
+        return jsonify({"error": "Property not found"}), 404
+    floors = _get_tenant_floors(tenant)
+    active_rows = fetch_all(
+        "SELECT room_or_tag, payment_status FROM guest_logs WHERE tenant_id = %s AND status != 'checked_out' ORDER BY id DESC",
+        (tenant["id"],),
+    )
+    occupied = {}
+    for r in active_rows:
+        rm = (r.get("room_or_tag") or "").strip()
+        if rm and rm not in occupied:
+            occupied[rm] = r.get("payment_status") or "pending"
+    return jsonify({
+        "tenant": {"id": tenant["id"], "slug": tenant["slug"], "name": tenant["name"]},
+        "floors": floors,
+        "occupied": occupied,
+    })
+
+
+@app.route("/dashboard/<slug>/rooms", methods=["POST"])
+@app.route("/api/dashboard/<slug>/rooms", methods=["POST"])
+@_require_staff
+def save_tenant_rooms(slug: str):
+    _ensure_extra_columns()
+    tenant = _tenant_by_slug(slug)
+    if not tenant:
+        return jsonify({"error": "Property not found"}), 404
+    data = request.get_json(silent=True) or {}
+    floors = data.get("floors")
+    if not isinstance(floors, list) or not floors:
+        return jsonify({"error": "floors list is required"}), 400
+    cleaned = []
+    for item in floors:
+        floor_name = str(item.get("floor") or "").strip()[:60]
+        rooms = [str(r).strip()[:30] for r in (item.get("rooms") or []) if str(r).strip()]
+        if floor_name and rooms:
+            cleaned.append({"floor": floor_name, "rooms": rooms})
+    if not cleaned:
+        return jsonify({"error": "At least one floor with rooms is required"}), 400
+    execute("UPDATE tenants SET room_floors_json = %s WHERE id = %s", (json.dumps(cleaned), tenant["id"]))
+    return jsonify({"status": "saved", "floors": cleaned})
+
+
+@app.route("/checkin/<int:checkin_id>/collect-payment", methods=["POST"])
+@app.route("/api/checkin/<int:checkin_id>/collect-payment", methods=["POST"])
+@_require_staff
+def collect_checkin_payment(checkin_id: int):
+    _ensure_extra_columns()
+    row = fetch_one("SELECT id, tenant_id FROM guest_logs WHERE id = %s", (checkin_id,))
+    if not row:
+        return jsonify({"error": "Check-in not found"}), 404
+    execute("UPDATE guest_logs SET payment_status = 'collected', status = 'verified' WHERE id = %s", (checkin_id,))
+    return jsonify({"status": "collected", "checkin_id": checkin_id})
+
+
 @app.route("/checkin/presign-upload", methods=["POST"])
 @app.route("/api/checkin/presign-upload", methods=["POST"])
 def checkin_presign_upload():
@@ -229,6 +319,7 @@ def create_checkin():
     checkin_uuid = (data.get("checkin_uuid") or "").strip()
     guest_name = (data.get("guest_name") or "").strip()[:150]
     guest_phone = (data.get("guest_phone") or "").strip()[:30]
+    guest_address = (data.get("guest_address") or "").strip()[:500]
     id_number = re.sub(r"\s+", "", (data.get("id_number") or "").strip())
     room_or_tag = (data.get("room_or_tag") or "").strip()[:100]
     front_r2_key = (data.get("front_r2_key") or "").strip()[:255]
@@ -241,12 +332,14 @@ def create_checkin():
     consent_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     encrypted = encrypt_id(id_number)
 
+    _ensure_extra_columns()
+
     log_id = execute(
         """
-        INSERT INTO guest_logs (checkin_uuid, tenant_id, room_or_tag, guest_name, guest_phone, id_number_encrypted, consent_timestamp, front_r2_key, back_r2_key, status)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending')
+        INSERT INTO guest_logs (checkin_uuid, tenant_id, room_or_tag, guest_name, guest_phone, guest_address, id_number_encrypted, consent_timestamp, front_r2_key, back_r2_key, payment_status, status)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', 'pending')
         """,
-        (checkin_uuid, tenant["id"], room_or_tag, guest_name, guest_phone, encrypted, consent_ts, front_r2_key, back_r2_key),
+        (checkin_uuid, tenant["id"], room_or_tag, guest_name, guest_phone, guest_address, encrypted, consent_ts, front_r2_key, back_r2_key),
     )
     push_live_event(
         tenant["id"],
@@ -275,8 +368,10 @@ def dashboard_state(slug: str):
             o["items_json"] = json.loads(o["items_json"])
         o["created_at"] = str(o["created_at"])
 
+    _ensure_extra_columns()
+
     checkins = fetch_all(
-        "SELECT id, checkin_uuid, room_or_tag, guest_name, guest_phone, consent_timestamp, status, created_at FROM guest_logs WHERE tenant_id = %s ORDER BY id DESC LIMIT 50",
+        "SELECT id, checkin_uuid, room_or_tag, guest_name, guest_phone, guest_address, payment_status, consent_timestamp, status, created_at FROM guest_logs WHERE tenant_id = %s ORDER BY id DESC LIMIT 50",
         (tenant["id"],),
     )
     for c in checkins:
@@ -297,6 +392,7 @@ def dashboard_state(slug: str):
 
     return jsonify({
         "tenant": {"id": tenant["id"], "slug": tenant["slug"], "name": tenant["name"]},
+        "floors": _get_tenant_floors(tenant),
         "orders": orders,
         "checkins": checkins,
         "nfc_tags": tags,

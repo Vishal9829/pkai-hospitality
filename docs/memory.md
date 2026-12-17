@@ -15,6 +15,7 @@
 - **Agent Partner Portal:** `https://pkai.in/partner?code=AGENT20`
 
 ## Infrastructure & Isolation Notes
+- **Deployment Method:** Direct browser upload via cPanel (`https://server.dnspark.in:2083/`, user `hpglmsyz`) and Cloudflare Workers & Pages (`https://dash.cloudflare.com/c9e9fd55217e5e15f3faed2829a66293/workers-and-pages`) — not GitHub auto-deploy.
 - **cPanel (RazorHost, user `hpglmsyz`):** Primary domain `rajasthanstays.in` and its existing `/api`, WordPress, and databases (`hpglmsyz_wp402`, `hpglmsyz_crm`, `hpglmsyz_gstpos`) were left 100% untouched.
 - **Hospitality Backend:** `/home/hpglmsyz/hosp_api` (Python 3.11.18 app `hosp_api`, mounted at `rajasthanstays.in/hosp-api`).
 - **Hospitality Frontend:** `/home/hpglmsyz/public_html/hosp`.

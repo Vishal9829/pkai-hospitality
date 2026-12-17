@@ -10,7 +10,7 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand" id="hotel-name">Loading menu...</div>
-      <span class="badge" id="loc-badge">Table</span>
+      <span class="badge" id="loc-badge">Menu</span>
     </div>
   </header>
 
@@ -19,6 +19,8 @@
 
     <div class="card" id="checkout-card" style="display:none;">
       <h3>Order Details</h3>
+      <label for="order-location">Table / Room Number *</label>
+      <input type="text" id="order-location" required placeholder="e.g. Table 01 or Room 204" />
       <label for="guest-phone">WhatsApp / Phone (optional, for order &amp; thank-you updates)</label>
       <input type="tel" id="guest-phone" placeholder="+91 98765 43210" />
       <p class="muted" style="margin-top:8px;">Payment Mode: <strong>Pay at Counter / Add to Room Bill</strong></p>
@@ -42,8 +44,6 @@
   <script src="/js/common.js"></script>
   <script>
     const tenantSlug = getQueryParam("tenant", "royal-palace");
-    const locLabel = getQueryParam("loc", "Table 01");
-    document.getElementById("loc-badge").textContent = locLabel;
 
     let menuItems = [];
     const cart = {};
@@ -119,6 +119,12 @@
     }
 
     async function submitOrder() {
+      const orderLoc = document.getElementById("order-location").value.trim();
+      if (!orderLoc) {
+        alert("Please enter your Table or Room Number.");
+        document.getElementById("order-location").focus();
+        return;
+      }
       const btn = document.getElementById("submit-order-btn");
       btn.disabled = true;
       btn.textContent = "Sending...";
@@ -129,7 +135,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             tenant_slug: tenantSlug,
-            location_label: locLabel,
+            location_label: orderLoc,
             guest_phone: document.getElementById("guest-phone").value.trim(),
             payment_mode: "Pay at Counter / Room Bill",
             items
@@ -139,7 +145,7 @@
         document.getElementById("checkout-card").style.display = "none";
         document.getElementById("cart-bar").style.display = "none";
         document.getElementById("order-success").style.display = "block";
-        document.getElementById("order-success-msg").textContent = `Order #${res.order_id} (₹${res.total_amount.toFixed(2)}) received for ${locLabel}.`;
+        document.getElementById("order-success-msg").textContent = `Order #${res.order_id} (₹${res.total_amount.toFixed(2)}) received for ${orderLoc}.`;
       } catch (err) {
         alert(err.message);
         btn.disabled = false;
