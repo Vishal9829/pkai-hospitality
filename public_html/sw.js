@@ -1,4 +1,4 @@
-const CACHE_NAME = "pkai-hosp-v1";
+const CACHE_NAME = "pkai-hosp-v2";
 const PRECACHE_URLS = [
   "/checkin.html",
   "/css/app.css",
@@ -21,20 +21,41 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener("fetch", (event) => {
   const url = event.request.url;
   if (event.request.method !== "GET") return;
-  const shouldCache =
-    url.includes("cdn.jsdelivr.net") ||
-    url.includes("tessdata.projectnaptha.com") ||
+  const isAppShell =
     url.endsWith("/checkin.html") ||
     url.endsWith("/css/app.css") ||
     url.endsWith("/js/common.js");
+  const isCdnAsset =
+    url.includes("cdn.jsdelivr.net") ||
+    url.includes("tessdata.projectnaptha.com");
 
-  if (!shouldCache) return;
+  if (!isAppShell && !isCdnAsset) return;
+
+  if (isAppShell) {
+    // Network-first for HTML/CSS/JS so updates land immediately, with offline cache fallback
+    event.respondWith(
+      fetch(event.request)
+        .then((resp) => {
+          if (resp && resp.ok) {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
 
   event.respondWith(
     caches.match(event.request).then((cached) => {

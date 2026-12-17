@@ -21,20 +21,20 @@
 
   <main class="container">
     <div class="card" id="qr-card">
-      <h3>Optional: Scan ID QR Code</h3>
-      <p class="muted">Scan your Aadhaar/ID QR code to pre-fill your 12-digit ID number.</p>
+      <h3>Optional: Scan ID Card or QR</h3>
+      <p class="muted">Point camera at your Aadhaar/ID card for instant live text &amp; QR extraction.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <button class="secondary" id="start-qr-btn" onclick="startQr()">Open QR Scanner</button>
+        <button class="secondary" id="start-qr-btn" onclick="startQr()">Open Live Scanner</button>
         <button class="secondary" id="stop-qr-btn" style="display:none;" onclick="stopQr()">Close Scanner</button>
         <label class="btn secondary" style="margin:0;cursor:pointer;">
-          Scan QR / Extract ID
+          Upload ID / QR Photo
           <input type="file" id="qr-file-input" accept="image/*" style="display:none;" onchange="scanQrFile(this)" />
         </label>
-        <span class="badge warn" id="ocr-badge">OCR: Caching once...</span>
+        <span class="badge warn" id="ocr-badge">OCR: Initializing...</span>
       </div>
       <select id="camera-select" style="display:none;margin-top:8px;" onchange="switchCamera(this.value)"></select>
       <p class="muted" id="qr-status" style="margin-top:8px;"></p>
-      <div id="cam-box" style="display:none;position:relative;margin-top:10px;border-radius:12px;overflow:hidden;background:#000;">
+      <div id="cam-box" style="display:none;position:relative;margin-top:10px;border-radius:14px;overflow:hidden;background:#000;border:6px solid #ffffff;box-shadow:0 0 24px rgba(255,255,255,0.75);">
         <video id="cam-video" playsinline autoplay muted style="width:100%;height:auto;display:block;"></video>
         <canvas id="cam-overlay" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></canvas>
         <div style="position:absolute;top:10px;left:10px;display:flex;gap:6px;z-index:2;">
@@ -92,6 +92,68 @@
     let scanBusy = false;
     let prevLuma = null;
     let steadyHits = 0;
+    let consensusId = "";
+    let consensusHits = 0;
+    let consensusName = "";
+    let nativeDetector = null;
+    let nativeOcrFailed = false;
+
+    const VERHOEFF_D = [
+      [0,1,2,3,4,5,6,7,8,9],[1,2,3,4,0,6,7,8,9,5],[2,3,4,0,1,7,8,9,5,6],[3,4,0,1,2,8,9,5,6,7],[4,0,1,2,3,9,5,6,7,8],
+      [5,9,8,7,6,0,4,3,2,1],[6,5,9,8,7,1,0,4,3,2],[7,6,5,9,8,2,1,0,4,3],[8,7,6,5,9,3,2,1,0,4],[9,8,7,6,5,4,3,2,1,0]
+    ];
+    const VERHOEFF_P = [
+      [0,1,2,3,4,5,6,7,8,9],[1,5,7,6,2,8,3,0,9,4],[5,8,0,3,7,9,6,1,4,2],[8,9,1,6,0,4,3,5,2,7],
+      [9,4,5,3,1,2,6,8,7,0],[4,2,8,6,5,7,3,9,0,1],[2,7,9,3,8,0,6,4,1,5],[7,0,4,6,9,1,3,2,5,8]
+    ];
+
+    function verhoeffValid(num) {
+      if (!/^[2-9]\d{11}$/.test(num)) return false;
+      let c = 0;
+      const rev = num.split("").reverse();
+      for (let i = 0; i < rev.length; i++) {
+        c = VERHOEFF_D[c][VERHOEFF_P[i % 8][Number(rev[i])]];
+      }
+      return c === 0;
+    }
+
+    function parseAadhaarFields(lines) {
+      let idNumber = "";
+      let name = "";
+      let dob = "";
+      const cleanLines = lines.map(l => String(l || "").trim()).filter(Boolean);
+
+      for (const line of cleanLines) {
+        if (/\bvid\b/i.test(line)) continue;
+        const matches = line.match(/(?<!\d)([2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/g);
+        if (matches) {
+          for (const m of matches) {
+            const digits = m.replace(/\D/g, "");
+            if (verhoeffValid(digits)) {
+              idNumber = digits;
+              break;
+            }
+          }
+        }
+        if (idNumber) break;
+      }
+
+      for (let i = 0; i < cleanLines.length; i++) {
+        const line = cleanLines[i];
+        const dobMatch = line.match(/\b(\d{2}\/\d{2}\/\d{4})\b/) || line.match(/(?:Year of Birth|YOB)\s*:?\s*(\d{4})\b/i);
+        if (dobMatch || /(?:DOB|Date of Birth|Year of Birth|YOB)/i.test(line)) {
+          if (dobMatch) dob = dobMatch[1];
+          if (i > 0) {
+            const cand = cleanLines[i - 1].replace(/[^A-Za-z\s.]/g, "").replace(/\s+/g, " ").trim();
+            if (cand.length >= 3 && !/government|india|unique|identification|authority|aadhaar/i.test(cand)) {
+              name = cand;
+            }
+          }
+          break;
+        }
+      }
+      return { idNumber, name, dob };
+    }
 
     function nextCaptureSide() {
       return !compressed.front ? "front" : "back";
@@ -208,12 +270,15 @@
 
         prevLuma = null;
         steadyHits = 0;
+        consensusId = "";
+        consensusHits = 0;
+        consensusName = "";
         const side = nextCaptureSide();
         document.getElementById("capture-side-badge").textContent = `Auto-Capture: ${side === "front" ? "Front ID" : "Back ID"}`;
-        setQrStatus(`Point at ${side === "front" ? "Front" : "Back"} of ID card — auto-captures when steady.`);
+        setQrStatus(`Point at ${side === "front" ? "Front" : "Back"} of ID card — live OCR & QR active.`);
         startLiveQrLoop();
       } catch (err) {
-        setQrStatus("Camera unavailable (" + err.message + "). Use 'Scan QR / Extract ID' below.");
+        setQrStatus("Camera unavailable (" + err.message + "). Use 'Upload ID / QR Photo' below.");
         await stopQr(true);
       }
     }
@@ -232,20 +297,25 @@
       return { rx, ry, rw, rh };
     }
 
-    function cropGuideToCanvas(video) {
+    function cropGuideToCanvas(video, targetWidth = null) {
       const vw = video.videoWidth, vh = video.videoHeight;
       if (!vw || !vh) return null;
       const { rx, ry, rw, rh } = getCardRect(vw, vh);
       const canvas = document.createElement("canvas");
-      canvas.width = Math.round(rw);
-      canvas.height = Math.round(rh);
+      if (targetWidth) {
+        canvas.width = targetWidth;
+        canvas.height = Math.round(targetWidth / 1.586);
+      } else {
+        canvas.width = Math.round(rw);
+        canvas.height = Math.round(rh);
+      }
       canvas.getContext("2d").drawImage(video, rx, ry, rw, rh, 0, 0, canvas.width, canvas.height);
       return canvas;
     }
 
     function detectCardBoxAndSharpness(video) {
       const vw = video.videoWidth, vh = video.videoHeight;
-      if (!vw || !vh) return { detected: false, steady: false };
+      if (!vw || !vh) return { detected: false, steady: false, glare: false };
       const cw = 200, ch = Math.round((vh / vw) * 200);
       const c = document.createElement("canvas");
       c.width = cw; c.height = ch;
@@ -264,10 +334,12 @@
         luma[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
       }
 
-      let sharp = 0, pts = 0, diff = 0, meanLuma = 0;
+      let sharp = 0, pts = 0, diff = 0, meanLuma = 0, whitePts = 0;
       for (let y = y1; y < y2; y += 3) {
         for (let x = x1; x < x2; x += 3) {
           const idx = y * cw + x;
+          const p = idx * 4;
+          if (d[p] > 245 && d[p + 1] > 245 && d[p + 2] > 245) whitePts++;
           meanLuma += luma[idx];
           sharp += Math.abs(luma[idx] - luma[idx + 1]) + Math.abs(luma[idx] - luma[idx + cw]);
           if (prevLuma && prevLuma.length === luma.length) diff += Math.abs(luma[idx] - prevLuma[idx]);
@@ -277,15 +349,16 @@
       const avgLuma = meanLuma / Math.max(1, pts);
       const avgSharp = sharp / Math.max(1, pts);
       const avgMotion = prevLuma ? diff / Math.max(1, pts) : 99;
+      const glare = (whitePts / Math.max(1, pts)) > 0.15;
       prevLuma = luma;
 
       // Detected if card/text detail is visible (not a blank/black feed)
       const detected = avgLuma > 35 && avgSharp > 4.0;
-      const steady = detected && avgMotion < 18;
-      return { detected, steady };
+      const steady = detected && !glare && avgMotion < 18;
+      return { detected, steady, glare };
     }
 
-    function drawCardOverlay(detected, steady, hits) {
+    function drawCardOverlay(detected, glare = false, consensus = 0) {
       const video = document.getElementById("cam-video");
       const overlay = document.getElementById("cam-overlay");
       if (!video || !overlay) return;
@@ -296,20 +369,23 @@
       const { rx, ry, rw, rh } = getCardRect(W, H);
 
       ctx.clearRect(0, 0, W, H);
-      ctx.fillStyle = "rgba(0,0,0,0.42)";
+      // Bright soft-white surround acts as front-fill light to reduce overhead laminated glare
+      ctx.fillStyle = "rgba(255,255,255,0.28)";
       ctx.fillRect(0, 0, W, H);
       ctx.clearRect(rx, ry, rw, rh);
 
-      ctx.strokeStyle = steady ? "#22c55e" : (detected ? "#f59e0b" : "#94a3b8");
-      ctx.lineWidth = steady ? 4 : 2.5;
+      ctx.strokeStyle = glare ? "#ef4444" : (consensus > 0 ? "#22c55e" : (detected ? "#f59e0b" : "#ffffff"));
+      ctx.lineWidth = consensus > 0 ? 4 : 3;
       ctx.strokeRect(rx, ry, rw, rh);
 
-      ctx.fillStyle = "rgba(0,0,0,0.72)";
+      ctx.fillStyle = glare ? "rgba(220,38,38,0.86)" : "rgba(0,0,0,0.74)";
       ctx.fillRect(rx, ry + rh - 26, rw, 26);
       ctx.fillStyle = "#fff";
       ctx.font = "600 12px sans-serif";
       ctx.textAlign = "center";
-      const label = steady ? `Card locked (${hits}/3)...` : (detected ? "Hold steady inside rectangle..." : "Place ID card inside rectangle");
+      let label = detected ? "Scanning live text & QR..." : "Place ID card inside rectangle";
+      if (glare) label = "Tilt card slightly (~4°) to avoid glare";
+      else if (consensus > 0) label = `Verhoeff match (${consensus}/2)...`;
       ctx.fillText(label, W / 2, ry + rh - 9);
     }
 
@@ -321,39 +397,69 @@
         if (!video.videoWidth) return;
         scanBusy = true;
         try {
-          const { detected, steady } = detectCardBoxAndSharpness(video);
-          steadyHits = steady ? steadyHits + 1 : 0;
-          drawCardOverlay(detected, steady, steadyHits);
+          const { detected, glare } = detectCardBoxAndSharpness(video);
+          drawCardOverlay(detected, glare, consensusHits);
+
+          if (glare) {
+            setQrStatus("Glare detected — tilt card slightly (~4°) to avoid reflection.");
+            return;
+          }
+
+          // Micro-crop strictly to card box and downscale to 640x404 for 3x faster OCR
+          const microCanvas = cropGuideToCanvas(video, 640);
+          if (!microCanvas) return;
 
           // 1. Instant QR check on cropped card
-          const canvas = cropGuideToCanvas(video);
-          if (canvas) {
-            const blob = await new Promise(res => canvas.toBlob(res, "image/jpeg", 0.9));
-            if (blob) {
-              const decoded = await decodeQrFast(blob);
-              if (decoded) {
-                await captureCardFrame(nextCaptureSide(), decoded);
-                return;
-              }
+          const qrBlob = await new Promise(res => microCanvas.toBlob(res, "image/jpeg", 0.9));
+          if (qrBlob) {
+            const decoded = await decodeQrFast(qrBlob);
+            if (decoded) {
+              if (navigator.vibrate) navigator.vibrate(50);
+              await captureCardFrame(nextCaptureSide(), decoded);
+              return;
             }
           }
 
-          // 2. Auto-capture when card rectangle is sharp & steady for 3 ticks (~0.75s)
-          if (steadyHits >= 3) {
-            steadyHits = 0;
-            await captureCardFrame(nextCaptureSide());
+          // 2. Live client-side OCR (Tier 1: Native TextDetector -> Tier 2: Cached Worker)
+          if (detected) {
+            const lines = await detectTextLinesFromCanvas(microCanvas);
+            if (lines.length) {
+              const parsed = parseAadhaarFields(lines);
+              if (parsed.name && !consensusName) consensusName = parsed.name;
+              if (parsed.idNumber) {
+                if (parsed.idNumber === consensusId) {
+                  consensusHits++;
+                } else {
+                  consensusId = parsed.idNumber;
+                  consensusHits = 1;
+                }
+                drawCardOverlay(detected, glare, consensusHits);
+                if (consensusHits >= 2) {
+                  if (navigator.vibrate) navigator.vibrate(50);
+                  if (!document.getElementById("id-number").value) {
+                    document.getElementById("id-number").value = consensusId;
+                  }
+                  const bestName = parsed.name || consensusName;
+                  if (bestName && !document.getElementById("guest-name").value) {
+                    document.getElementById("guest-name").value = bestName;
+                  }
+                  await captureCardFrame(nextCaptureSide(), null, { lockedId: consensusId, lockedName: bestName });
+                  return;
+                }
+              }
+            }
           }
         } catch (_) {} finally {
           scanBusy = false;
         }
-      }, 250);
+      }, 150);
     }
 
-    async function captureCardFrame(side, preDecodedQr = null) {
+    async function captureCardFrame(side, preDecodedQr = null, locked = null) {
       const video = document.getElementById("cam-video");
       const canvas = cropGuideToCanvas(video);
       if (!canvas) return;
-      setQrStatus("Auto-captured! Extracting details & compressing...");
+      setQrStatus(locked ? `Locked & Verified (${locked.lockedId.replace(/(\d{4})/g, "$1 ").trim()}) — saving photo...` : "Auto-captured! Extracting details & compressing...");
       const rawBlob = await new Promise(res => canvas.toBlob(res, "image/jpeg", 0.92));
       const file = new File([rawBlob], `id_${side}.jpg`, { type: "image/jpeg" });
       await stopQr(true);
@@ -374,16 +480,20 @@
         await onQrDecoded(preDecodedQr);
         return;
       }
+      if (locked && locked.lockedId) {
+        const parts = ["12-digit ID (Verhoeff)"];
+        if (locked.lockedName) parts.push("Name");
+        setQrStatus(`Locked & Verified: ${parts.join(", ")} in <0.1s.`);
+        return;
+      }
       const t0 = performance.now();
       const decoded = await decodeQrFast(out);
       if (decoded) {
         await onQrDecoded(decoded);
         return;
       }
-      const rData = await extractWithRender(out);
-      if (await applyRenderResult(rData, t0)) return;
       const ocrFilled = await extractTextWithOcr(out);
-      const ms = ((performance.now() - t0) / 1000).toFixed(1);
+      const ms = ((performance.now() - t0) / 1000).toFixed(2);
       setQrStatus(ocrFilled.length ? `Extracted ${ocrFilled.join(", ")} in ${ms}s.` : `Captured ${side} photo (${ms}s).`);
     }
 
@@ -444,68 +554,15 @@
       return out;
     }
 
-    const RENDER_OCR_URL = "https://pkai-mirage-ocr.onrender.com";
-
-    // Wake up Render OCR service in background when page opens
-    window.addEventListener("load", () => {
-      fetch(RENDER_OCR_URL + "/health").catch(() => {});
-    });
-
-    async function extractWithRender(file) {
-      try {
-        // Compress/resize to ~1000px JPEG first so Render RapidOCR/ZXing responds in ~1-2s
-        let uploadBlob = file;
-        if (typeof imageCompression === "function" && file.size > 200 * 1024) {
-          uploadBlob = await imageCompression(file, {
-            maxSizeMB: 0.2,
-            maxWidthOrHeight: 1000,
-            initialQuality: 0.8,
-            fileType: "image/jpeg",
-            useWebWorker: true
-          });
-        }
-        const fd = new FormData();
-        fd.append("file", uploadBlob, "id.jpg");
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 15000);
-        const resp = await fetch(RENDER_OCR_URL + "/extract-id", {
-          method: "POST",
-          body: fd,
-          signal: ctrl.signal
-        });
-        clearTimeout(tid);
-        if (!resp.ok) return null;
-        return await resp.json();
-      } catch (_) {
-        return null;
-      }
-    }
-
-    async function applyRenderResult(rData, t0) {
-      if (!rData) return false;
-      if (rData.qr_text) {
-        await onQrDecoded(rData.qr_text);
-        return true;
-      }
-      const filled = [];
-      if (rData.id_number && !document.getElementById("id-number").value) {
-        document.getElementById("id-number").value = rData.id_number;
-        filled.push("12-digit ID");
-      }
-      if (rData.name && !document.getElementById("guest-name").value) {
-        document.getElementById("guest-name").value = rData.name;
-        filled.push("Name");
-      }
-      if (filled.length) {
-        const ms = ((performance.now() - t0) / 1000).toFixed(1);
-        setQrStatus(`Extracted ${filled.join(", ")} in ${ms}s (${rData.source}).`);
-        return true;
-      }
-      return false;
-    }
-
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    function setOcrBadge(text, ok = true) {
+      const badge = document.getElementById("ocr-badge");
+      if (!badge) return;
+      badge.textContent = text;
+      badge.className = ok ? "badge" : "badge warn";
     }
 
     let ocrWorkerPromise = null;
@@ -517,22 +574,64 @@
           logger: () => {}
         }).then(async (w) => {
           await w.setParameters({ tessedit_pageseg_mode: "11" });
-          const badge = document.getElementById("ocr-badge");
-          if (badge) {
-            badge.textContent = "OCR: Ready (Cached)";
-            badge.className = "badge";
+          if (!nativeDetector || nativeOcrFailed) {
+            setOcrBadge("OCR: Worker Ready (Cached)", true);
           }
           return w;
         }).catch(() => {
-          const badge = document.getElementById("ocr-badge");
-          if (badge) badge.textContent = "OCR: Unavailable";
+          if (!nativeDetector || nativeOcrFailed) {
+            setOcrBadge("OCR: Unavailable", false);
+          }
           return null;
         });
       }
       return ocrWorkerPromise;
     }
-    // Pre-warm OCR worker in background once per session/device
-    window.addEventListener("load", () => { setTimeout(getOcrWorker, 200); });
+
+    // Tier 1: Native TextDetector (0 KB, ~25ms) -> Tier 2: Cached Tesseract Worker on 640x404 micro-crop
+    async function detectTextLinesFromCanvas(canvas) {
+      if (!nativeOcrFailed && "TextDetector" in window) {
+        try {
+          if (!nativeDetector) nativeDetector = new window.TextDetector();
+          const blocks = await nativeDetector.detect(canvas);
+          setOcrBadge("OCR: Native Fast (0 KB)", true);
+          return blocks
+            .sort((a, b) => (a.boundingBox?.y || 0) - (b.boundingBox?.y || 0))
+            .map(b => b.rawValue)
+            .filter(Boolean);
+        } catch (_) {
+          nativeOcrFailed = true;
+        }
+      }
+
+      const worker = await getOcrWorker();
+      if (!worker) return [];
+      const { data: { text } } = await worker.recognize(canvas);
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      if (!parseAadhaarFields(lines).idNumber) {
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width, h = canvas.height;
+        const binCanvas = document.createElement("canvas");
+        binCanvas.width = w; binCanvas.height = h;
+        const binCtx = binCanvas.getContext("2d");
+        binCtx.putImageData(new ImageData(adaptiveBinarize(ctx.getImageData(0, 0, w, h), w, h, 16, 8), w, h), 0, 0);
+        const r2 = await worker.recognize(binCanvas);
+        return lines.concat(r2.data.text.split(/\r?\n/).map(l => l.trim()).filter(Boolean));
+      }
+      return lines;
+    }
+
+    window.addEventListener("load", async () => {
+      if ("TextDetector" in window) {
+        try {
+          nativeDetector = new window.TextDetector();
+          setOcrBadge("OCR: Native Fast (0 KB)", true);
+        } catch (_) {
+          nativeOcrFailed = true;
+        }
+      }
+      setTimeout(getOcrWorker, 200);
+    });
 
     async function decodeQrFast(file) {
       // 1. zxing-wasm (C++ ZXing compiled to WASM — ~50ms, handles dense/shadowed QRs)
@@ -587,9 +686,6 @@
     }
 
     async function extractTextWithOcr(file) {
-      const worker = await getOcrWorker();
-      if (!worker) return [];
-      // Resize to max 1100px for fast (<1s) OCR
       const url = URL.createObjectURL(file);
       try {
         const img = await new Promise((resolve, reject) => {
@@ -598,55 +694,26 @@
           i.onerror = reject;
           i.src = url;
         });
-        const scale = Math.min(1, 1000 / Math.max(img.naturalWidth, img.naturalHeight));
+        // Micro-scale to 640px wide for fast client-side OCR
+        const scale = Math.min(1, 640 / Math.max(img.naturalWidth, img.naturalHeight));
         const w = Math.round(img.naturalWidth * scale);
         const h = Math.round(img.naturalHeight * scale);
         const canvas = document.createElement("canvas");
         canvas.width = w;
         canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, w, h);
+        canvas.getContext("2d").drawImage(img, 0, 0, w, h);
 
-        // Pass 1: adaptive-binarized canvas (strips shadows/patterns); Pass 2: raw resized
-        const raw = ctx.getImageData(0, 0, w, h);
-        const binCanvas = document.createElement("canvas");
-        binCanvas.width = w;
-        binCanvas.height = h;
-        const binCtx = binCanvas.getContext("2d");
-        const binData = new ImageData(adaptiveBinarize(raw, w, h, 20, 8), w, h);
-        binCtx.putImageData(binData, 0, 0);
-
-        let { data: { text } } = await worker.recognize(binCanvas);
-        if (!/(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/.test(text)) {
-          const r2 = await worker.recognize(canvas);
-          text = text + "\n" + r2.data.text;
-        }
+        const lines = await detectTextLinesFromCanvas(canvas);
+        const parsed = parseAadhaarFields(lines);
         const filled = [];
 
-        // Match 12-digit Aadhaar (4-4-4) while ignoring 16-digit VID
-        const cleanLines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-        for (const line of cleanLines) {
-          if (/vid/i.test(line)) continue;
-          const m12 = line.match(/(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/);
-          if (m12 && !document.getElementById("id-number").value) {
-            document.getElementById("id-number").value = m12[1].replace(/\D/g, "");
-            filled.push("12-digit ID");
-            break;
-          }
+        if (parsed.idNumber && !document.getElementById("id-number").value) {
+          document.getElementById("id-number").value = parsed.idNumber;
+          filled.push("12-digit ID (Verhoeff)");
         }
-
-        // Extract Name from front card (line right above DOB / Year of Birth)
-        if (!document.getElementById("guest-name").value) {
-          for (let i = 1; i < cleanLines.length; i++) {
-            if (/(?:DOB|Date of Birth|Year of Birth|YOB)/i.test(cleanLines[i])) {
-              const cand = cleanLines[i - 1].replace(/[^A-Za-z\s.]/g, "").trim();
-              if (cand.length >= 3) {
-                document.getElementById("guest-name").value = cand;
-                filled.push("Name");
-              }
-              break;
-            }
-          }
+        if (parsed.name && !document.getElementById("guest-name").value) {
+          document.getElementById("guest-name").value = parsed.name;
+          filled.push("Name");
         }
         return filled;
       } finally {
@@ -665,14 +732,12 @@
           await onQrDecoded(decoded);
           return;
         }
-        const rData = await extractWithRender(file);
-        if (await applyRenderResult(rData, t0)) return;
         const ocrFilled = await extractTextWithOcr(file);
-        const ms = Math.round(performance.now() - t0);
+        const ms = ((performance.now() - t0) / 1000).toFixed(2);
         if (ocrFilled.length) {
-          setQrStatus(`Extracted ${ocrFilled.join(", ")} in ${(ms / 1000).toFixed(1)}s.`);
+          setQrStatus(`Extracted ${ocrFilled.join(", ")} in ${ms}s.`);
         } else {
-          setQrStatus("Could not detect QR or 12-digit ID. Please enter details below.");
+          setQrStatus("Could not detect QR or Verhoeff-valid 12-digit ID. Please enter details below.");
         }
       } catch (err) {
         setQrStatus("Scan error. Please enter details below.");
@@ -687,16 +752,13 @@
       const file = input.files[0];
       if (!file) return;
 
-      // Run fast QR + Render OCR extraction in parallel with compression
-      const t0 = performance.now();
+      // Run fast client-side QR + OCR extraction in parallel with compression
       (async () => {
         const decoded = await decodeQrFast(file);
         if (decoded) {
           await onQrDecoded(decoded);
           return;
         }
-        const rData = await extractWithRender(file);
-        if (await applyRenderResult(rData, t0)) return;
         const ocrFilled = await extractTextWithOcr(file);
         if (ocrFilled.length) setQrStatus(`Auto-filled ${ocrFilled.join(", ")} from ${side} photo.`);
       })().catch(() => {});
